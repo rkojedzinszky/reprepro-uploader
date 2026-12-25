@@ -55,6 +55,45 @@ func TestData(t *testing.T) {
 	}
 }
 
+func TestEncoderWithAgeSetsAllTimeFields(t *testing.T) {
+	key := genKey()
+
+	enc := token.MustNewEncoder(key, token.EncoderWithAge(5*time.Second))
+	te := testtoken{}
+	tokenstring, err := enc.Encode(&te)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec := token.MustNewDecoder(
+		key,
+		token.DecoderWithTime(),
+		token.DecoderWithMaxAge(10*time.Second),
+		token.DecoderWithLeeway(2*time.Second),
+	)
+	td := testtoken{}
+	if err = dec.Decode(tokenstring, &td); err != nil {
+		t.Fatal(err)
+	}
+
+	claims := td.GetClaims()
+	if claims.IssuedAt == nil {
+		t.Fatal("expected iat claim")
+	}
+	if claims.NotBefore == nil {
+		t.Fatal("expected nbf claim")
+	}
+	if claims.Expiry == nil {
+		t.Fatal("expected exp claim")
+	}
+	if !claims.IssuedAt.Time().Equal(claims.NotBefore.Time()) {
+		t.Errorf("expected iat %v to equal nbf %v", claims.IssuedAt.Time(), claims.NotBefore.Time())
+	}
+	if got := claims.Expiry.Time().Sub(claims.IssuedAt.Time()); got != 5*time.Second {
+		t.Errorf("expected token lifetime 5s, got %v", got)
+	}
+}
+
 func TestExpiry(t *testing.T) {
 	key := genKey()
 
@@ -71,7 +110,12 @@ func TestExpiry(t *testing.T) {
 		t.Error(err)
 	}
 
-	expiredEnc := token.MustNewEncoder(key, token.EncoderWithAge(-3*time.Second))
+	expiredAt := time.Now().Add(-3 * time.Second)
+	expiredEnc := token.MustNewEncoder(key, func(c *jwt.Claims) {
+		c.IssuedAt = jwt.NewNumericDate(expiredAt.Add(-10 * time.Second))
+		c.NotBefore = jwt.NewNumericDate(expiredAt.Add(-10 * time.Second))
+		c.Expiry = jwt.NewNumericDate(expiredAt)
+	})
 	expiredToken, err := expiredEnc.Encode(&te)
 	if err != nil {
 		t.Fatal(err)

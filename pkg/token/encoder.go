@@ -24,10 +24,14 @@ func EncoderWithSubject(subject string) EncoderOpts {
 	}
 }
 
-// EncoderWithAge will set expiry according to current time and given duration
+// EncoderWithAge will set issued-at and not-before to the current time,
+// and expiry according to the current time and given duration
 func EncoderWithAge(age time.Duration) EncoderOpts {
 	return func(c *jwt.Claims) {
-		c.Expiry = jwt.NewNumericDate(time.Now().Add(age))
+		now := time.Now()
+		c.IssuedAt = jwt.NewNumericDate(now)
+		c.NotBefore = jwt.NewNumericDate(now)
+		c.Expiry = jwt.NewNumericDate(now.Add(age))
 	}
 }
 
