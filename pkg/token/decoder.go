@@ -1,10 +1,38 @@
 package token
 
 import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+)
+
+const (
+	headerEncryption = "enc"
+	headerIV         = "iv"
+	headerTag        = "tag"
+)
+
+var allowedProtectedHeaders = map[string]struct{}{
+	"alg": {},
+	"enc": {},
+	"iv":  {},
+	"tag": {},
+}
+
+var allowedKeyAlgorithms = map[string]jose.KeyAlgorithm{
+	string(jose.DIRECT):    jose.DIRECT,
+	string(jose.A256GCMKW): jose.A256GCMKW,
+}
+
+const (
+	maxTokenLength = 4 * 1024
+
+	expectedContentEncryption = jose.A256GCM
 )
 
 // DecoderOpts represents options applied to each token
@@ -70,8 +98,20 @@ func MustNewDecoder(key []byte, opts ...DecoderOpts) Decoder {
 // Decode validates the token and decodes into data
 // data should only be trusted if returned error is nil
 func (j jwedecoder) Decode(token string, data DataWithClaims, opts ...DecoderOpts) error {
-	object, err := jwt.ParseEncrypted(token, []jose.KeyAlgorithm{jose.A256GCMKW, jose.DIRECT}, []jose.ContentEncryption{jose.A256GCM})
+	if err := validateTokenFormat(token); err != nil {
+		return err
+	}
+
+	object, err := jwt.ParseEncrypted(
+		token,
+		[]jose.KeyAlgorithm{jose.A256GCMKW, jose.DIRECT},
+		[]jose.ContentEncryption{expectedContentEncryption},
+	)
 	if err != nil {
+		return err
+	}
+
+	if err := validateTokenHeaders(object); err != nil {
 		return err
 	}
 
@@ -86,4 +126,126 @@ func (j jwedecoder) Decode(token string, data DataWithClaims, opts ...DecoderOpt
 	}
 
 	return data.GetClaims().Validate(expected)
+}
+
+func validateTokenFormat(token string) error {
+	if len(token) == 0 || len(token) > maxTokenLength {
+		return fmt.Errorf("%w: invalid length", ErrInvalidToken)
+	}
+
+	parts := strings.Split(token, ".")
+	if len(parts) != 5 {
+		return fmt.Errorf("%w: token must use compact JWE serialization", ErrInvalidToken)
+	}
+
+	for i, part := range parts {
+		if part == "" {
+			if i == 1 {
+				continue
+			}
+			return fmt.Errorf("%w: empty JWE segment", ErrInvalidToken)
+		}
+
+		for j := 0; j < len(part); j++ {
+			c := part[j]
+			if !((c >= 'A' && c <= 'Z') ||
+				(c >= 'a' && c <= 'z') ||
+				(c >= '0' && c <= '9') ||
+				c == '-' || c == '_') {
+				return fmt.Errorf("%w: invalid character in JWE", ErrInvalidToken)
+			}
+		}
+	}
+
+	protected, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return fmt.Errorf("%w: invalid protected header: %v", ErrInvalidToken, err)
+	}
+
+	var header map[string]json.RawMessage
+	if err := json.Unmarshal(protected, &header); err != nil {
+		return fmt.Errorf("%w: invalid protected header: %v", ErrInvalidToken, err)
+	}
+
+	for key := range header {
+		if _, ok := allowedProtectedHeaders[key]; !ok {
+			return fmt.Errorf("%w: unsupported JWE header parameter %q", ErrInvalidToken, key)
+		}
+	}
+
+	var alg, enc string
+	if err := json.Unmarshal(header["alg"], &alg); err != nil {
+		return fmt.Errorf("%w: unsupported key algorithm", ErrUnsupportedAlgorithm)
+	}
+	keyAlg, ok := allowedKeyAlgorithms[alg]
+	if !ok {
+		return fmt.Errorf("%w: unsupported key algorithm %q", ErrUnsupportedAlgorithm, alg)
+	}
+	if err := json.Unmarshal(header["enc"], &enc); err != nil || enc != string(expectedContentEncryption) {
+		return fmt.Errorf("%w: unsupported content encryption", ErrUnsupportedAlgorithm)
+	}
+
+	switch keyAlg {
+	case jose.DIRECT:
+		if parts[1] != "" {
+			return fmt.Errorf("%w: direct encryption must not include encrypted key", ErrInvalidToken)
+		}
+		for _, required := range []string{headerIV, headerTag} {
+			if _, ok := header[required]; ok {
+				return fmt.Errorf("%w: unsupported JWE header parameter %q", ErrInvalidToken, required)
+			}
+		}
+	case jose.A256GCMKW:
+		if parts[1] == "" {
+			return fmt.Errorf("%w: missing encrypted key", ErrInvalidToken)
+		}
+		for _, required := range []string{headerIV, headerTag} {
+			if _, ok := header[required]; !ok {
+				return fmt.Errorf("%w: missing JWE header parameter %q", ErrInvalidToken, required)
+			}
+		}
+	}
+
+	return nil
+}
+
+func validateTokenHeaders(object *jwt.JSONWebToken) error {
+	if len(object.Headers) != 1 {
+		return fmt.Errorf("%w: expected exactly one JWE header", ErrInvalidToken)
+	}
+
+	header := object.Headers[0]
+	keyAlg, ok := allowedKeyAlgorithms[header.Algorithm]
+	if !ok {
+		return fmt.Errorf("%w: unsupported key algorithm %q", ErrUnsupportedAlgorithm, header.Algorithm)
+	}
+	if header.KeyID != "" || header.JSONWebKey != nil || header.Nonce != "" {
+		return fmt.Errorf("%w: unsupported JWE header parameters", ErrInvalidToken)
+	}
+
+	enc, ok := header.ExtraHeaders[jose.HeaderKey(headerEncryption)].(string)
+	if !ok || enc != string(expectedContentEncryption) {
+		return fmt.Errorf("%w: unsupported content encryption", ErrUnsupportedAlgorithm)
+	}
+
+	allowedExtraHeaders := map[jose.HeaderKey]struct{}{
+		jose.HeaderKey(headerEncryption): {},
+	}
+
+	if keyAlg == jose.A256GCMKW {
+		for _, required := range []string{headerIV, headerTag} {
+			if _, ok := header.ExtraHeaders[jose.HeaderKey(required)]; !ok {
+				return fmt.Errorf("%w: missing JWE header parameter %q", ErrInvalidToken, required)
+			}
+			allowedExtraHeaders[jose.HeaderKey(required)] = struct{}{}
+		}
+	}
+
+	for key := range header.ExtraHeaders {
+		if _, ok := allowedExtraHeaders[key]; !ok {
+			return fmt.Errorf("%w: unsupported JWE header parameter %q", ErrInvalidToken, key)
+		}
+	}
+
+	return nil
 }

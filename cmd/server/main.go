@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/namsral/flag"
 	"github.com/rkojedzinszky/reprepro-uploader/pkg/reaper"
@@ -60,7 +61,11 @@ func main() {
 	go func() {
 		defer wg.Done()
 
-		httpserver := &http.Server{}
+		httpserver := &http.Server{
+			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       60 * time.Second,
+			MaxHeaderBytes:    16 << 10,
+		}
 		mux := http.NewServeMux()
 		mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)

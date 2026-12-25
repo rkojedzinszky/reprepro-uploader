@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	httpAuthorization   = "Authorization"
-	httpContentEncoding = "Content-Encoding"
+	httpAuthorization        = "Authorization"
+	httpContentEncoding      = "Content-Encoding"
+	maxAuthorizationHeaderSz = 8 * 1024
 )
 
 type server struct {
@@ -26,17 +27,21 @@ type server struct {
 }
 
 func extractToken(r *http.Request) string {
-	splitted := strings.Split(r.Header.Get(httpAuthorization), " ")
-
-	if len(splitted) != 2 {
+	authorization := r.Header.Get(httpAuthorization)
+	if len(authorization) == 0 || len(authorization) > maxAuthorizationHeaderSz {
 		return ""
 	}
 
-	if strings.ToLower(splitted[0]) != "bearer" {
+	scheme, token, ok := strings.Cut(authorization, " ")
+	if !ok || !strings.EqualFold(scheme, "bearer") || token == "" {
 		return ""
 	}
 
-	return splitted[1]
+	if strings.ContainsAny(token, " \t\r\n") {
+		return ""
+	}
+
+	return token
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

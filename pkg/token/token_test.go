@@ -2,9 +2,12 @@ package token_test
 
 import (
 	"crypto/rand"
+	"encoding/base64"
+	"strings"
 	"testing"
 	"time"
 
+	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/rkojedzinszky/reprepro-uploader/pkg/token"
@@ -127,5 +130,141 @@ func TestSubject(t *testing.T) {
 	err = dec.Decode(tokenstring, &td)
 	if err != jwt.ErrInvalidSubject {
 		t.Error("expected jwt.ErrInvalidSubject")
+	}
+}
+func TestUnsupportedJWEAlgorithm(t *testing.T) {
+	key := genKey()
+
+	enc, err := jose.NewEncrypter(
+		jose.A256GCM,
+		jose.Recipient{
+			Algorithm:  jose.PBES2_HS256_A128KW,
+			Key:        key,
+			PBES2Count: 1,
+			PBES2Salt:  []byte("0123456789abcdef"),
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokenstring, err := jwt.Encrypted(enc).Claims(&testtoken{}).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+	if err := dec.Decode(tokenstring, &td); err == nil {
+		t.Error("expected PBES2 token to be rejected")
+	}
+}
+
+func TestA256GCMKWAccepted(t *testing.T) {
+	key := genKey()
+
+	enc, err := jose.NewEncrypter(
+		jose.A256GCM,
+		jose.Recipient{Algorithm: jose.A256GCMKW, Key: key},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokenstring, err := jwt.Encrypted(enc).Claims(&testtoken{}).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+	if err := dec.Decode(tokenstring, &td); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestUnsupportedCompressionRejected(t *testing.T) {
+	key := genKey()
+
+	enc, err := jose.NewEncrypter(
+		jose.A256GCM,
+		jose.Recipient{Algorithm: jose.A256GCMKW, Key: key},
+		&jose.EncrypterOptions{Compression: jose.DEFLATE},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tokenstring, err := jwt.Encrypted(enc).Claims(&testtoken{}).Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+	if err := dec.Decode(tokenstring, &td); err == nil {
+		t.Error("expected compressed token to be rejected")
+	}
+}
+
+func TestFullSerializationRejected(t *testing.T) {
+	key := genKey()
+
+	enc, err := jose.NewEncrypter(
+		jose.A256GCM,
+		jose.Recipient{Algorithm: jose.A256GCMKW, Key: key},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encrypted, err := enc.Encrypt([]byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenstring := encrypted.FullSerialize()
+
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+	if err := dec.Decode(tokenstring, &td); err == nil {
+		t.Error("expected full JWE serialization to be rejected")
+	}
+}
+
+func TestOversizedTokenRejected(t *testing.T) {
+	key := genKey()
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+
+	if err := dec.Decode(strings.Repeat("a", 10*1024), &td); err == nil {
+		t.Error("expected oversized token to be rejected")
+	}
+}
+
+func TestUnsupportedPBES2ParametersRejectedBeforeDecryption(t *testing.T) {
+	key := genKey()
+	dec := token.MustNewDecoder(key)
+	td := testtoken{}
+
+	header := base64.RawURLEncoding.EncodeToString([]byte(
+		`{"alg":"PBES2-HS512+A256KW","enc":"A256GCM","p2c":9223372036854775807,"p2s":"AAAA","iv":"AAAA","tag":"AAAA"}`,
+	))
+	tokenstring := header + ".AAAA.AAAA.AAAA.AAAA"
+
+	done := make(chan error, 1)
+	go func() {
+		done <- dec.Decode(tokenstring, &td)
+	}()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("expected PBES2 token to be rejected")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("PBES2 token was not rejected before expensive processing")
 	}
 }

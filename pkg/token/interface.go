@@ -7,7 +7,9 @@ import (
 )
 
 var (
-	ErrInvalidKey = errors.New("invalid key length, must be 32 bytes")
+	ErrInvalidKey           = errors.New("invalid key length, must be 32 bytes")
+	ErrInvalidToken         = errors.New("invalid token")
+	ErrUnsupportedAlgorithm = errors.New("unsupported JWE algorithm")
 )
 
 // DataWithClaims holds user data with jwt.Claims
