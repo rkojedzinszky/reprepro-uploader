@@ -9,6 +9,7 @@ import (
 var (
 	ErrInvalidKey           = errors.New("invalid key length, must be 32 bytes")
 	ErrInvalidToken         = errors.New("invalid token")
+	ErrInvalidTTL           = errors.New("invalid token lifetime")
 	ErrUnsupportedAlgorithm = errors.New("unsupported JWE algorithm")
 )
 

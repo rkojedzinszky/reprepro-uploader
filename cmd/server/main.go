@@ -24,6 +24,12 @@ var (
 	listenAddress = flag.String("listen-address", ":8080", "Listen address")
 )
 
+const (
+	// Client tokens live for 5 seconds; allow clock skew while bounding futures.
+	maxTokenAge = 10 * time.Second
+	tokenLeeway = 2 * time.Second
+)
+
 func main() {
 	flag.Parse()
 
@@ -52,7 +58,12 @@ func main() {
 	}()
 
 	server := &server{
-		decoder:      token.MustNewDecoder(secret, token.DecoderWithTime()),
+		decoder: token.MustNewDecoder(
+			secret,
+			token.DecoderWithTime(),
+			token.DecoderWithMaxAge(maxTokenAge),
+			token.DecoderWithLeeway(tokenLeeway),
+		),
 		repreproPath: *repreproPath,
 		reaper:       reaper,
 	}

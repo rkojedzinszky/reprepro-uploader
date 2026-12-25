@@ -35,8 +35,15 @@ const (
 	expectedContentEncryption = jose.A256GCM
 )
 
+// DecoderOptions configures token validation
+type DecoderOptions struct {
+	Expected jwt.Expected
+	Leeway   time.Duration
+	MaxAge   time.Duration
+}
+
 // DecoderOpts represents options applied to each token
-type DecoderOpts func(*jwt.Expected)
+type DecoderOpts func(*DecoderOptions)
 
 // Decoder decodes a token into DataWithClaims
 type Decoder interface {
@@ -45,22 +52,36 @@ type Decoder interface {
 
 // DecoderWithIssuer will expect Issuer to match
 func DecoderWithIssuer(issuer string) DecoderOpts {
-	return func(e *jwt.Expected) {
-		e.Issuer = issuer
+	return func(o *DecoderOptions) {
+		o.Expected.Issuer = issuer
 	}
 }
 
 // DecoderWithSubject will expect Subject to match
 func DecoderWithSubject(subject string) DecoderOpts {
-	return func(e *jwt.Expected) {
-		e.Subject = subject
+	return func(o *DecoderOptions) {
+		o.Expected.Subject = subject
 	}
 }
 
 // DecoderWithTime will expect claim to be valid in current time
 func DecoderWithTime() DecoderOpts {
-	return func(e *jwt.Expected) {
-		e.Time = time.Now()
+	return func(o *DecoderOptions) {
+		o.Expected.Time = time.Now()
+	}
+}
+
+// DecoderWithLeeway allows the given clock skew when validating time claims
+func DecoderWithLeeway(leeway time.Duration) DecoderOpts {
+	return func(o *DecoderOptions) {
+		o.Leeway = leeway
+	}
+}
+
+// DecoderWithMaxAge limits how far in the future tokens may expire
+func DecoderWithMaxAge(maxAge time.Duration) DecoderOpts {
+	return func(o *DecoderOptions) {
+		o.MaxAge = maxAge
 	}
 }
 
@@ -119,13 +140,50 @@ func (j jwedecoder) Decode(token string, data DataWithClaims, opts ...DecoderOpt
 		return err
 	}
 
-	expected := jwt.Expected{}
+	options := DecoderOptions{}
 
-	for _, opt := range append(j.opts, opts...) {
-		opt(&expected)
+	for _, opt := range j.opts {
+		opt(&options)
+	}
+	for _, opt := range opts {
+		opt(&options)
 	}
 
-	return data.GetClaims().Validate(expected)
+	if options.MaxAge > 0 && options.Expected.Time.IsZero() {
+		options.Expected.Time = time.Now()
+	}
+
+	claims := data.GetClaims()
+	if !options.Expected.Time.IsZero() {
+		if err := validateTokenLifetime(claims, options); err != nil {
+			return err
+		}
+	}
+
+	return claims.ValidateWithLeeway(options.Expected, options.Leeway)
+}
+
+func validateTokenLifetime(claims *jwt.Claims, options DecoderOptions) error {
+	if claims.Expiry == nil {
+		return fmt.Errorf("%w: missing exp claim", ErrInvalidToken)
+	}
+
+	expiry := claims.Expiry.Time()
+	if options.MaxAge > 0 && expiry.After(options.Expected.Time.Add(options.MaxAge)) {
+		return fmt.Errorf("%w: token expires too far in the future", ErrInvalidTTL)
+	}
+
+	if claims.IssuedAt != nil {
+		issuedAt := claims.IssuedAt.Time()
+		if expiry.Before(issuedAt) {
+			return fmt.Errorf("%w: token expires before it was issued", ErrInvalidTTL)
+		}
+		if options.MaxAge > 0 && expiry.Sub(issuedAt) > options.MaxAge {
+			return fmt.Errorf("%w: token lifetime exceeds maximum", ErrInvalidTTL)
+		}
+	}
+
+	return nil
 }
 
 func validateTokenFormat(token string) error {

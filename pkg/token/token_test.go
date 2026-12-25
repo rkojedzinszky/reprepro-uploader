@@ -3,6 +3,7 @@ package token_test
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -57,8 +58,49 @@ func TestData(t *testing.T) {
 func TestExpiry(t *testing.T) {
 	key := genKey()
 
-	// Have to go backwards enough to fail VaidateWithLeeway
-	enc := token.MustNewEncoder(key, token.EncoderWithAge(-jwt.DefaultLeeway+time.Second))
+	enc := token.MustNewEncoder(key, token.EncoderWithAge(5*time.Second))
+	te := testtoken{}
+	tokenstring, err := enc.Encode(&te)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dec := token.MustNewDecoder(key, token.DecoderWithTime())
+	td := testtoken{}
+	if err = dec.Decode(tokenstring, &td); err != nil {
+		t.Error(err)
+	}
+
+	expiredEnc := token.MustNewEncoder(key, token.EncoderWithAge(-3*time.Second))
+	expiredToken, err := expiredEnc.Encode(&te)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	td = testtoken{}
+	err = dec.Decode(expiredToken, &td)
+	if !errors.Is(err, jwt.ErrExpired) {
+		t.Errorf("expected jwt.ErrExpired, got %v", err)
+	}
+
+	leewayDec := token.MustNewDecoder(key, token.DecoderWithTime(), token.DecoderWithLeeway(5*time.Second))
+	td = testtoken{}
+	if err = leewayDec.Decode(expiredToken, &td); err != nil {
+		t.Error(err)
+	}
+
+	shortLeewayDec := token.MustNewDecoder(key, token.DecoderWithTime(), token.DecoderWithLeeway(time.Second))
+	td = testtoken{}
+	err = shortLeewayDec.Decode(expiredToken, &td)
+	if !errors.Is(err, jwt.ErrExpired) {
+		t.Errorf("expected jwt.ErrExpired, got %v", err)
+	}
+}
+
+func TestMissingExpiryRejected(t *testing.T) {
+	key := genKey()
+
+	enc := token.MustNewEncoder(key)
 	te := testtoken{}
 	tokenstring, err := enc.Encode(&te)
 	if err != nil {
@@ -68,16 +110,45 @@ func TestExpiry(t *testing.T) {
 	dec := token.MustNewDecoder(key, token.DecoderWithTime())
 	td := testtoken{}
 	err = dec.Decode(tokenstring, &td)
+	if !errors.Is(err, token.ErrInvalidToken) {
+		t.Errorf("expected ErrInvalidToken, got %v", err)
+	}
+}
+
+func TestMaxTokenAge(t *testing.T) {
+	key := genKey()
+	te := testtoken{}
+
+	dec := token.MustNewDecoder(key, token.DecoderWithTime(), token.DecoderWithMaxAge(10*time.Second))
+
+	validEnc := token.MustNewEncoder(key, token.EncoderWithAge(5*time.Second))
+	validToken, err := validEnc.Encode(&te)
 	if err != nil {
+		t.Fatal(err)
+	}
+
+	td := testtoken{}
+	if err = dec.Decode(validToken, &td); err != nil {
 		t.Error(err)
 	}
 
-	time.Sleep(time.Second)
+	longEnc := token.MustNewEncoder(key, token.EncoderWithAge(30*time.Second))
+	longToken, err := longEnc.Encode(&te)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	td = testtoken{}
-	err = dec.Decode(tokenstring, &td)
-	if err != jwt.ErrExpired {
-		t.Error("expected jwt.ErrExpired")
+	err = dec.Decode(longToken, &td)
+	if !errors.Is(err, token.ErrInvalidTTL) {
+		t.Errorf("expected ErrInvalidTTL, got %v", err)
+	}
+
+	maxAgeOnlyDec := token.MustNewDecoder(key, token.DecoderWithMaxAge(10*time.Second))
+	td = testtoken{}
+	err = maxAgeOnlyDec.Decode(longToken, &td)
+	if !errors.Is(err, token.ErrInvalidTTL) {
+		t.Errorf("expected ErrInvalidTTL, got %v", err)
 	}
 }
 
@@ -132,6 +203,7 @@ func TestSubject(t *testing.T) {
 		t.Error("expected jwt.ErrInvalidSubject")
 	}
 }
+
 func TestUnsupportedJWEAlgorithm(t *testing.T) {
 	key := genKey()
 
